@@ -14,7 +14,8 @@ import json
 import asyncio
 import argparse
 from telethon import TelegramClient
-from telethon.tl.functions.channels import CreateChannelRequest, ToggleForumRequest, CreateForumTopicRequest
+from telethon.tl.functions.channels import CreateChannelRequest, ToggleForumRequest
+from telethon.tl.functions.messages import CreateForumTopicRequest
 
 
 def natural_key(text):
@@ -36,14 +37,14 @@ async def get_or_create_forum_group(client, group_name, group_id=None):
         megagroup=True
     ))
     chat = res.chats[0]
-    await client(ToggleForumRequest(channel=chat, enabled=True))
+    await client(ToggleForumRequest(channel=chat, enabled=True, tabs=True, sidebar=False))
     print(f"[+] Created Forum Group: {group_name} (ID: {chat.id})")
     return chat
 
 
 async def create_topic(client, chat, title):
     res = await client(CreateForumTopicRequest(
-        channel=chat,
+        peer=chat,
         title=title[:128]
     ))
     for upd in res.updates:
@@ -73,6 +74,10 @@ async def upload_tree(args):
     if not top_entries:
         top_entries = ["."]
 
+    uploaded_count = 0
+    skipped_count = 0
+    failed_items = []
+
     for subject in top_entries:
         subject_path = root_dir if subject == "." else os.path.join(root_dir, subject)
         topic_title = args.group_name if subject == "." else subject
@@ -97,23 +102,41 @@ async def upload_tree(args):
             for fname in files:
                 fpath = os.path.join(cur_root, fname)
                 if fpath in uploaded:
+                    skipped_count += 1
                     print(f"  [SKIP] {fname}")
                     continue
 
                 print(f"  [UP]   {fname}")
-                await client.send_file(
-                    chat,
-                    fpath,
-                    caption=fname,
-                    reply_to=topic_id,
-                    force_document=True
-                )
-                uploaded.add(fpath)
-                with open(state_file, "w", encoding="utf-8") as f:
-                    json.dump(sorted(uploaded), f, indent=2)
+                try:
+                    await client.send_file(
+                        chat,
+                        fpath,
+                        caption=fname,
+                        reply_to=topic_id,
+                        force_document=True
+                    )
+                    uploaded.add(fpath)
+                    uploaded_count += 1
+                    with open(state_file, "w", encoding="utf-8") as f:
+                        json.dump(sorted(uploaded), f, indent=2)
+
+                    if args.delete_after_upload and os.path.exists(fpath):
+                        os.remove(fpath)
+                        print(f"  [DEL]  {fname}")
+                except Exception as e:
+                    failed_items.append((fpath, str(e)))
+                    print(f"  [FAIL] {fname}: {e}")
 
     await client.disconnect()
-    print("\n[+] All uploads complete!")
+    print("\n================ UPLOAD SUMMARY ================")
+    print(f"  Uploaded: {uploaded_count}")
+    print(f"  Skipped:  {skipped_count}")
+    print(f"  Failed:   {len(failed_items)}")
+    if failed_items:
+        print("  Failed files:")
+        for fp, err in failed_items[:20]:
+            print(f"    - {fp}: {err}")
+    print("================================================")
 
 
 def main():
@@ -124,6 +147,7 @@ def main():
     parser.add_argument("--group-name", default="Uploaded Archive", help="Name of Forum Group to create")
     parser.add_argument("--group-id", type=int, default=None, help="Existing Forum Group ID (optional)")
     parser.add_argument("--extra-tag", default="", help="Extra hashtag to append to separators (e.g. '#topper_notes')")
+    parser.add_argument("--delete-after-upload", action="store_true", help="Delete local file after successful upload")
     parser.add_argument("--session", default="tg_uploader", help="Telethon session name")
     args = parser.parse_args()
     asyncio.run(upload_tree(args))
